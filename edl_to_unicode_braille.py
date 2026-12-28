@@ -260,7 +260,7 @@ def _render_embedded_six_dot_text(
         # to be misclassified.
         if len(run) == 1:
             group, row_points, _, _ = run[0]
-            if len(row_points) >= 24:
+            if len(row_points) >= 18:
                 rendered = _render_six_dot_text(row_points)
                 if rendered is not None and "\n" not in rendered:
                     decoded[group[0]] = rendered
