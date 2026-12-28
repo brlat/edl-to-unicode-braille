@@ -208,13 +208,7 @@ def _render_six_dot_text(points: list[tuple[int, int, int]]) -> str | None:
 def _render_embedded_six_dot_text(
     points: list[tuple[int, int, int]],
 ) -> dict[int, str]:
-    """Decode locally regular Braille rows embedded in a tactile drawing.
-
-    Each candidate is a compact band of three regularly spaced Y positions.
-    X must independently fit the tighter within-cell and wider between-cell
-    spacing used by 6-dot Braille. The result maps each band's first Edel Y
-    coordinate to its decoded Unicode Braille row.
-    """
+    """Decode compact, multi-line Braille blocks inside a tactile drawing."""
     ys = sorted({y for _, _, y in points})
     if len(ys) < 9:
         return {}
@@ -224,20 +218,56 @@ def _render_embedded_six_dot_text(
             groups.append([y])
         else:
             groups[-1].append(y)
-    decoded: dict[int, str] = {}
+    bands: list[tuple[list[int], list[tuple[int, int, int]], int, int]] = []
     for group in groups:
         if len(group) != 3:
             continue
         subset = [point for point in points if point[2] in group]
-        # A compact three-cell label is already rendered correctly by the
-        # general diagram path. Require enough evidence before overriding it;
-        # this also avoids mistaking short, regularly spaced graphic strokes
-        # for text.
-        if len(subset) < 30:
+        if len(subset) < 6:
             continue
+        band_xs = [point[1] for point in subset]
+        bands.append((group, subset, min(band_xs), max(band_xs)))
+
+    if len(bands) < 2:
+        return {}
+
+    runs: list[list[tuple[list[int], list[tuple[int, int, int]], int, int]]] = []
+    for band in bands:
+        if not runs:
+            runs.append([band])
+            continue
+        previous = runs[-1][-1]
+        prev_group, _, prev_min_x, prev_max_x = previous
+        group, _, min_x, max_x = band
+        overlap = max(0, min(prev_max_x, max_x) - max(prev_min_x, min_x))
+        smaller_span = max(1, min(prev_max_x - prev_min_x, max_x - min_x))
+        larger_span = max(1, max(prev_max_x - prev_min_x, max_x - min_x))
+        baseline_gap = group[0] - prev_group[0]
+        same_text_block = (
+            25 <= baseline_gap <= 40
+            and overlap / smaller_span >= 0.55
+            and overlap / larger_span >= 0.15
+        )
+        if same_text_block:
+            runs[-1].append(band)
+        else:
+            runs.append([band])
+
+    decoded: dict[int, str] = {}
+    for run in runs:
+        # At least two aligned text lines are required to distinguish a block
+        # of Braille from a short row of regularly spaced graphic points.
+        if len(run) < 2:
+            continue
+        subset = [point for _, row_points, _, _ in run for point in row_points]
         rendered = _render_six_dot_text(subset)
-        if rendered is not None and "\n" not in rendered:
-            decoded[group[0]] = rendered
+        if rendered is None:
+            continue
+        text_rows = rendered.splitlines()
+        if len(text_rows) != len(run):
+            continue
+        for (group, _, _, _), text_row in zip(run, text_rows):
+            decoded[group[0]] = text_row
     return decoded
 
 
@@ -396,12 +426,21 @@ def to_braille(points: list[tuple[int, int, int]], scale: float | None = None,
             raise ValueError("selected output dimensions clip one or more points")
         grid[cy][cx] |= 1 << DOT_BITS[x % 2][y % 4]
     rendered = ["".join(chr(0x2800 + mask) for mask in row) for row in grid]
-    for band_y, text_row in embedded_text.items():
-        # Place each detected Braille line at its original vertical position;
-        # separate marks above it remain in the graphic grid unchanged.
-        output_row = round((band_y - oy) / y_pitch) // 4
+    previous_band_y: int | None = None
+    previous_output_row: int | None = None
+    for band_y, text_row in sorted(embedded_text.items()):
+        # Anchor the first line of a block to the graphic layout, then advance
+        # one output row per detected Braille baseline. This avoids occasional
+        # rounding drift when Edel's line pitch is close to four Unicode dots.
+        if (previous_band_y is not None and previous_output_row is not None
+                and 25 <= band_y - previous_band_y <= 40):
+            output_row = previous_output_row + 1
+        else:
+            output_row = round((band_y - oy) / y_pitch) // 4
         if 0 <= output_row < len(rendered):
             rendered[output_row] = text_row
+        previous_band_y = band_y
+        previous_output_row = output_row
     return "\n".join(rendered)
 
 
