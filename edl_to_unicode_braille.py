@@ -255,8 +255,16 @@ def _render_embedded_six_dot_text(
 
     decoded: dict[int, str] = {}
     for run in runs:
-        # At least two aligned text lines are required to distinguish a block
-        # of Braille from a short row of regularly spaced graphic points.
+        # A well-populated single row can also be text. Sparse single rows
+        # remain in the graphic renderer, where short labels are less likely
+        # to be misclassified.
+        if len(run) == 1:
+            group, row_points, _, _ = run[0]
+            if len(row_points) >= 24:
+                rendered = _render_six_dot_text(row_points)
+                if rendered is not None and "\n" not in rendered:
+                    decoded[group[0]] = rendered
+            continue
         if len(run) < 2:
             continue
         subset = [point for _, row_points, _, _ in run for point in row_points]
