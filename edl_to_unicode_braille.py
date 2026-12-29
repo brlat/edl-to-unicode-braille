@@ -454,8 +454,8 @@ def to_braille(points: list[tuple[int, int, int]], scale: float | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path, help="input .edl file")
-    parser.add_argument("output", type=Path, nargs="?", help="output UTF-8 text file (default: stdout)")
+    parser.add_argument("folder", type=Path,
+                        help="folder containing .edl/.EDL files; relative and absolute paths are supported")
     parser.add_argument("--scale", type=float,
                         help="minimum Edel coordinate steps per horizontal Braille dot (default: fit Y to 26 rows plus two dot positions; Y uses half this pitch; output width at most 32 cells)")
     parser.add_argument("--origin-x", type=int, help="left edge coordinate; default is minimum point X")
@@ -473,19 +473,40 @@ def main(argv: list[str] | None = None) -> int:
                       help="disable automatic six-dot Braille text detection")
     parser.set_defaults(braille_6dot=None)
     args = parser.parse_args(argv)
-    try:
-        points = parse_edl(args.input.read_text(encoding="utf-8-sig"))
-        result = to_braille(points, args.scale, args.origin_x, args.origin_y,
-                            args.width, args.height, args.horizontal_line, args.vertical_line,
-                            args.braille_6dot)
-        if args.output:
-            args.output.write_text(result + ("\n" if result else ""), encoding="utf-8")
-        else:
-            sys.stdout.write(result + ("\n" if result else ""))
-    except (OSError, EdlFormatError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    folder: Path = args.folder
+    if not folder.exists():
+        print(f"error: folder does not exist: {folder}", file=sys.stderr)
         return 2
-    return 0
+    if not folder.is_dir():
+        print(f"error: path is not a folder: {folder}", file=sys.stderr)
+        return 2
+
+    input_files = sorted(
+        (path for path in folder.iterdir()
+         if path.is_file() and path.suffix.lower() == ".edl"),
+        key=lambda path: path.name.casefold(),
+    )
+    if not input_files:
+        print(f"error: no .edl files found in folder: {folder}", file=sys.stderr)
+        return 2
+
+    errors = 0
+    converted = 0
+    for input_path in input_files:
+        output_path = input_path.with_suffix(".txt")
+        try:
+            points = parse_edl(input_path.read_text(encoding="utf-8-sig"))
+            result = to_braille(points, args.scale, args.origin_x, args.origin_y,
+                                args.width, args.height, args.horizontal_line,
+                                args.vertical_line, args.braille_6dot)
+            output_path.write_text(result + ("\n" if result else ""), encoding="utf-8")
+            converted += 1
+        except (OSError, EdlFormatError, ValueError) as exc:
+            errors += 1
+            print(f"error: {input_path}: {exc}", file=sys.stderr)
+
+    print(f"Converted {converted} of {len(input_files)} .edl files in {folder}")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
